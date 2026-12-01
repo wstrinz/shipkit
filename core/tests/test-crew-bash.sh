@@ -284,6 +284,45 @@ echo "=== W2 N3: zero-segment commands fail CLOSED (BLOCK) ==="
 check BLOCK ';'
 check BLOCK ' ; ; '
 
+echo "=== A bare & separates commands (BLOCK the second; redirect forms stay ALLOW) ==="
+check BLOCK 'ls & git push origin feat'
+check BLOCK 'ls & rm -rf build'
+check BLOCK 'ls &git commit -m x'
+check ALLOW 'ls 2>&1 | head'
+check ALLOW 'ls >&2'
+check ALLOW 'ls &>/dev/null'
+check ALLOW 'ls &'
+# An ESCAPED redirect char does not make the next & part of a redirect.
+check BLOCK 'echo \>& git push origin feat'
+check BLOCK 'echo \<& git push origin feat'
+# Fallback splitter (an unbalanced quote forces ship_naive_split): same & rules.
+check BLOCK "ls & git push origin feat '"
+check BLOCK "echo \\>& git push origin feat '"
+check ALLOW "ls 2>&1 | head \"x"
+
+echo "=== Comments, heredocs, multi-line quotes: fall back to the fail-closed split ==="
+check BLOCK "true # '
+ls ; git push origin feat
+true # '"
+check BLOCK "cat <<x
+ls '
+x
+ls ; git push origin feat
+ls '"
+check ALLOW 'ls # trailing note'
+# A newline inside quotes stays in its segment; on the fallback path (forced here by a
+# comment) the whole command is also raw-scanned, so a split quote cannot hide a write.
+check BLOCK "gh pr view 5 --json 'x
+echo' -q . && gh pr comment 5 --body hi # note"
+check BLOCK "ls 'x
+echo' && git push origin feat"
+check ALLOW "git log --format='%h
+%s' -3"
+# \$\$' is the PID then a plain quote: never parsed as an ANSI-C string.
+check BLOCK "echo \$\$'\\' ; git push origin feat ; echo '\\'"
+check BLOCK "echo \$\$\$\$'\\' ; git push origin feat ; echo '\\'"
+check ALLOW 'echo $$'
+
 echo "=== W5: mid-token backslashes collapse before scanning ==="
 # bash collapses `\m` -> `m` at exec time, so `gh pr \merge` RUNS as `gh pr merge`.
 # On this default-DENY hook the allow-list already blocked it, so the exit code

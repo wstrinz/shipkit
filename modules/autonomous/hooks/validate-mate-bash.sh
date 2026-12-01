@@ -84,37 +84,60 @@ ship_collapse_continuations() {
   printf '%s\n' "$1" | perl -0777 -pe 's/(?<!\\)((?:\\\\)*)\\\n/$1/g'
 }
 
-# Quote-aware split: one segment per line, splitting on UNQUOTED && || | ; and
-# newlines. Exit 3 when quotes are unbalanced — caller MUST fall back to
-# ship_naive_split (more fragments → over-block → fail-closed).
+# Quote-aware split: one segment per line, splitting on UNQUOTED && || | ; & and
+# newlines. A newline INSIDE quotes is data, so it stays in its segment (as a space).
+# ANSI-C $'…' is modelled (\' does not close it). Exit 3 whenever this parser and the
+# shell could still disagree; the caller must then fail closed (the read-only hooks
+# refuse; crew and Mate fall back to ship_naive_split PLUS a whole-command raw scan):
+# unbalanced quotes, an unquoted `#` starting a word (a comment: a quote char inside it
+# desyncs the parse), or an unquoted `<<` heredoc (its body is literal text). `<<<` is
+# a here-string and is fine.
 ship_split_segments() {
   printf '%s\n' "$1" | awk -v sq="'" '
-    BEGIN { q = "" }
+    BEGIN { q = ""; bad = 0 }
     {
       line = $0
-      if (NR > 1) printf "\n"
-      i = 1; n = length(line)
+      if (NR > 1) printf "%s", (q != "" ? " " : "\n")
+      i = 1; n = length(line); lp = " "; pr = 0
       while (i <= n) {
         c = substr(line, i, 1)
         if (q != "") {
-          if (q == "\"" && c == "\\") { printf "%s", substr(line, i, 2); i += 2; continue }
-          if (c == q) q = ""
+          if ((q == "\"" || q == "ansi") && c == "\\") { printf "%s", substr(line, i, 2); i += 2; continue }
+          if (c == q || (q == "ansi" && c == sq)) q = ""
           printf "%s", c; i++; continue
         }
-        if (c == sq || c == "\"") { q = c; printf "%s", c; i++; continue }
-        if (c == "\\") { printf "%s", substr(line, i, 2); i += 2; continue }
-        if (substr(line, i, 2) == "&&" || substr(line, i, 2) == "||") { printf "\n"; i += 2; continue }
-        if (c == "|" || c == ";") { printf "\n"; i++; continue }
+        # bash reads two dollars before a single quote as $$ (the PID) then a PLAIN quote,
+        # and three as $$ then ANSI-C. Rather than count the run, an ANSI-C opener right
+        # after another dollar is unsplittable. (No single-quote chars in this comment.)
+        if (c == "$" && substr(line, i + 1, 1) == sq) { if (lp == "$") bad = 1; q = "ansi"; printf "%s", substr(line, i, 2); i += 2; lp = "x"; pr = 0; continue }
+        if (c == sq || c == "\"") { q = c; printf "%s", c; i++; lp = "x"; pr = 0; continue }
+        # An escaped char is a literal word char: never an operator, and never a
+        # redirect that would exempt a following `&` (`echo \>& cmd` runs cmd).
+        if (c == "\\") { printf "%s", substr(line, i, 2); i += 2; lp = "x"; pr = 0; continue }
+        if (c == "#" && index(" \t;|&()<>", lp)) bad = 1
+        if (c == "<" && substr(line, i + 1, 1) == "<" && lp != "<" && substr(line, i + 2, 1) != "<") bad = 1
+        if (substr(line, i, 2) == "&&" || substr(line, i, 2) == "||") { printf "\n"; i += 2; lp = " "; pr = 0; continue }
+        if (c == "|" || c == ";") { printf "\n"; i++; lp = " "; pr = 0; continue }
+        # A bare `&` separates commands too (`a & b` runs both). Not a separator in an
+        # fd duplication (`2>&1`, `>&2`, `<&3`: right after an UNESCAPED > or <) or a
+        # redirect-both (`&>f`: next char >). Must follow the `&&` test above.
+        if (c == "&") {
+          if (substr(line, i + 1, 1) == ">" || pr) { printf "%s", c; i++; lp = c; pr = 0; continue }
+          printf "\n"; i++; lp = " "; pr = 0; continue
+        }
+        pr = (c == "<" || c == ">"); lp = c
         printf "%s", c; i++
       }
     }
-    END { printf "\n"; if (q != "") exit 3 }
+    END { printf "\n"; if (q != "" || bad) exit 3 }
   '
 }
 
-# Legacy naive split (quote-blind) — the fail-closed fallback.
+# Legacy naive split (quote-blind) — the fail-closed fallback. Same separators,
+# including the bare `&` with the same two redirect exemptions (an ESCAPED < or >
+# does not exempt it).
 ship_naive_split() {
-  printf '%s\n' "$1" | perl -pe 's/\s*(\&\&|\|\||\||;)\s*/\n/g'
+  printf '%s\n' "$1" | perl -pe 's/\s*(?:\&\&|\|\||\||;|(?:(?<![<>])|(?<=\\[<>]))\&(?!>))\s*/\n/g'
 }
 
 # First whitespace-delimited word of a segment.
@@ -357,10 +380,68 @@ mate_check_anchored() {
 # (URL + mutating method) stay within a single invocation. Since W2, this is ALSO
 # called once with the WHOLE quote-stripped command (never-vary pre-pass) — there a
 # pattern-pair may over-match across segments, which is fail-closed and accepted for
-# prod-write bright lines. Examples (commented — uncomment + adapt the ones you run):
+# prod-write bright lines.
+#
+# LOCAL SEAM (preferred over editing this file, which pull-upstream overwrites): put
+# your patterns in modules/autonomous/hooks/mate-deny-local.sh (gitignored; copy
+# modules/autonomous/templates/mate-deny-local.sh). It defines check_denied_local SEG
+# and calls blk to deny. It runs in a SUBSHELL, so it can add denies but cannot
+# redefine blk or any check here, and so cannot relax an upstream deny. Its stdout is
+# sent to stderr, so it cannot print a PreToolUse decision (permissionDecision JSON)
+# for the harness to read. "No deny" is a private exit code reached only when
+# check_denied_local returns normally; a file that exits early (even with 0), fails to
+# load, lacks check_denied_local, or is a dangling symlink makes the hook fail CLOSED.
+# Time limit: ONE budget of MATE_DENY_LOCAL_TIMEOUT seconds (whole number, default 10;
+# anything else means 10) for all runs of the local file in one hook call, so a slow
+# file across many segments cannot outlast the harness's own hook timeout (which would
+# fail OPEN). Each run is its own process group (set -m), and on timeout the whole
+# group is killed, background children included; the hook then fails closed.
+MATE_DENY_LOCAL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/mate-deny-local.sh"
+MATE_LOCAL_OK=86
+MATE_LOCAL_BUDGET="${MATE_DENY_LOCAL_TIMEOUT:-10}"
+case "$MATE_LOCAL_BUDGET" in ''|*[!0-9]*) MATE_LOCAL_BUDGET=10 ;; esac
+[ "$MATE_LOCAL_BUDGET" -ge 1 ] 2>/dev/null || MATE_LOCAL_BUDGET=1
+MATE_LOCAL_DEADLINE=""
+mate_check_local_deny() {
+  [ -e "$MATE_DENY_LOCAL" ] || [ -L "$MATE_DENY_LOCAL" ] || return 0
+  local rc pid killer now left
+  now=$(date +%s)
+  [ -n "$MATE_LOCAL_DEADLINE" ] || MATE_LOCAL_DEADLINE=$((now + MATE_LOCAL_BUDGET))
+  left=$((MATE_LOCAL_DEADLINE - now))
+  [ "$left" -ge 1 ] || blk "mate-deny-local.sh used up its ${MATE_LOCAL_BUDGET}s budget for this command; failing closed."
+  set -m
+  (
+    # shellcheck source=/dev/null
+    . "$MATE_DENY_LOCAL" || exit 3
+    declare -F check_denied_local >/dev/null || exit 3
+    check_denied_local "$1"
+    exit "$MATE_LOCAL_OK"
+  ) </dev/null >&2 &
+  pid=$!
+  set +m
+  (
+    trap 'kill "$s" 2>/dev/null; exit 0' TERM
+    sleep "$left" & s=$!
+    wait "$s" && kill -9 -- "-$pid"
+  ) </dev/null >/dev/null 2>&1 &
+  killer=$!
+  wait "$pid"
+  rc=$?
+  { kill "$killer"; wait "$killer"; } 2>/dev/null   # reaped quietly: no "Terminated" line
+  # Reap anything the local file left running in its group, even on success.
+  kill -9 -- "-$pid" 2>/dev/null
+  case "$rc" in
+    "$MATE_LOCAL_OK") return 0 ;;
+    2) exit 2 ;;
+    *) blk "mate-deny-local.sh failed to load or errored (rc=$rc); failing closed. Fix or remove it." ;;
+  esac
+}
+
+# Examples (commented — uncomment + adapt the ones you run; the template carries the
+# same examples for the local seam):
 mate_check_deployment() {
   local seg="$1"
-  :
+  mate_check_local_deny "$seg"
   #   # Chat: block posts/webhooks on your chat tool.
   #   if echo "$seg" | grep -qiE 'hooks\.slack\.com|slack\.com/api/(chat\.postMessage|reactions\.add|chat\.update)'; then
   #     blk "no chat posts/reactions."
@@ -441,7 +522,10 @@ mate_check_deployment "$PRE"
 # ------------------------------------------------------------- end pre-pass
 
 if ! SEGMENTS=$(ship_split_segments "$COMMAND"); then
-  SEGMENTS=$(ship_naive_split "$COMMAND")   # unbalanced quotes → fail-closed fallback
+  SEGMENTS=$(ship_naive_split "$COMMAND")   # fail-closed fallback (see ship_split_segments)
+  # Naive fragments can start mid-quote, so a deny pattern may span two of them: also
+  # raw-scan the WHOLE command with its newlines joined (over-blocks prose, by design).
+  mate_check_raw "$(printf '%s' "$COMMAND" | tr '\n' ' ')"
 fi
 # W2 fix N3: zero segments from BOTH splitters → fail CLOSED, not open.
 if [ -z "$(printf '%s' "$SEGMENTS" | tr -d '[:space:]')" ]; then

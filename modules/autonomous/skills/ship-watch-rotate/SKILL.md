@@ -45,6 +45,11 @@ now* — finishing a coherent thread first is usually right. Conversely an **ope
 rotation or a **model change** (the day/night cadence in
 `modules/night-economy/night-economy.md`, if you run it) is reason enough at exit 0.
 
+**Night/weekend wind-down with `night_rotate_down: auto`** (night-economy, `mate.local.md`):
+rotate DOWN to `model_night` (+ `effort_night`) **without asking**, unless the operator is
+mid-thread with you right now or has said to hold the day model tonight. A daytime rotation
+(context, a fresh seat) keeps the day model. With the key unset or `ask`, propose it and wait.
+
 **Exit 4 is the DEFAULT on a stock ship** — shipkit ships no gauge writer, so a fresh
 install has no gauge to read. That means *rotate on judgment* (compaction warnings, the
 model change, the operator's call); it does not mean keep sailing blind.
@@ -114,6 +119,7 @@ then rotate.
 
 ```bash
 SHIP_MATE_MODEL=<model> modules/autonomous/scripts/ship-up.sh --rotate-mate   # omit SHIP_MATE_MODEL to take the CLI default
+SHIP_MATE_MODEL=<model_night> SHIP_MATE_EFFORT=<effort_night> modules/autonomous/scripts/ship-up.sh --rotate-mate   # night/weekend wind-down
 ```
 
 What it does for you, in order — **don't do these by hand**:

@@ -44,10 +44,26 @@ Each tick (full procedure in the `bosun-tick` skill; remit in `bosun.md`):
 
 A standalone read-only Bosun has no expensive context to protect, so — unlike the older
 Mate-owns-the-loop model — **headroom is NOT the pacing driver. Heat is.** Hot (red CI, a
-fresh maintainer comment on a tracked PR) → a short interval (e.g. 60–180s). Quiet (a calm
-weekend) → a long interval (e.g. 900–1800s). A Monitor armed on PR comments is the primary
-wake; ScheduleWakeup is the fallback floor. **An empty queue / "no delta" is NOT a stop
-signal** — a quiet tick logs a heartbeat and reschedules.
+fresh maintainer comment on a tracked PR) → a short interval (e.g. 60–180s). Something
+moving (a drop, a merge, a pile change) → 900–1500s. **Quiet** (this tick and the last both
+"no delta") → up to **3600s**; cap it lower (e.g. 1800s) in the hours your operator is
+usually around, so liveness checks keep a working-day cadence. A Monitor armed on PR
+comments is the primary wake; ScheduleWakeup is the fallback floor. **An empty queue / "no
+delta" is NOT a stop signal** — a quiet tick logs a heartbeat and reschedules, and a quiet
+board means less work per tick as well as a longer sleep.
+
+**Never end a tick without a pending wakeup.** All runtime figures in this paragraph were
+measured on Claude Code CLI 2.1.325 (2026-11-15, throwaway bg sessions) unless marked
+otherwise; re-check them on other versions. The background daemon retires a session that
+sits idle with **nothing** pending at about 60 min, and a hook does not count as pending.
+A pending `ScheduleWakeup` does count: a session that scheduled 3600s ticked again at
+59 min with no retire. On older CLIs (2026-09) a 3600s sleep died at exactly 60 min, so
+on a version you haven't checked, or if your daemon log shows an `idle-prompt` retire with
+a wakeup pending, cap at 1500s. Under low free memory the daemon has retired idle sessions
+much sooner (9–51 min, observed 2026-09, not re-measured). The runtime clamps
+`delaySeconds` to [60, 3600] and may fire a little early. Each tick declares its pace (`pace_secs` in the cursor), and
+`launch-bosun.sh --ensure` waits 2× that before calling the Bosun dead, so a 3600s pace
+does not double-launch.
 
 ## Keep-alive: `/loop`, not `/goal`
 

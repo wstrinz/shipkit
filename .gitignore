@@ -24,6 +24,8 @@ DECISIONS.local.md
 # kept too so a pre-v2 install's local override stays ignored across the upgrade.
 core/hooks/crew-allow-local.sh
 modules/autonomous/hooks/bosun-allow-local.sh
+# The Mate's local DENY seam (deny-only; sourced in a subshell by validate-mate-bash.sh).
+modules/autonomous/hooks/mate-deny-local.sh
 scripts/crew-allow-local.sh
 scripts/bosun-allow-local.sh
 

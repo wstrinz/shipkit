@@ -55,6 +55,8 @@ model_speed:      sonnet    # speed premium (many parallel lightweight watches)
 model_day:        opus      # the fresh daily-rotation Mate
 model_night:      <name>    # the economy overnight Mate (cheaper tier)
 model_night_min:  <name>    # optional floor for pure-quiet coverage
+effort_night:     <level>   # optional effort for the economy Mate (e.g. medium)
+night_rotate_down: ask      # ask | auto (a night/weekend wind-down rotates down without asking)
 # Self-escalation license is standing doctrine (modules/night-economy/night-economy.md);
 # record any ship-specific terms + your known-noise list under House notes.
 ```

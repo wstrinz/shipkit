@@ -1,7 +1,83 @@
 # UPGRADING
 
-**Current version: shipkit v3.** Coming from v2, read "v2 → v3" next. Coming from v1 (a
-pre-v2, "Mate-runs-`/loop`" install), run the v1 → v2 runbook below it first, then v2 → v3.
+**Current version: shipkit v3.1.** Coming from v3, read "v3 → v3.1". Coming from v2, read
+"v2 → v3" first. Coming from v1 (a pre-v2, "Mate-runs-`/loop`" install), run the v1 → v2
+runbook below them first, then v2 → v3.
+
+---
+
+## v3 → v3.1
+
+Hook tightening plus doctrine picked up from running the kit. `scripts/pull-upstream.sh
+--apply` (or `git pull`) brings it all. No files are removed, but the hook allow-lists
+are tighter: commands that passed under v3 may now be refused (below).
+
+**Behaviour changes you may notice:**
+- **A bare `&` now separates commands in every Bash hook** (crew, read-only, Bosun, Mate),
+  so `ls & <cmd>` checks `<cmd>` too. `2>&1`, `>&2` and `&>file` are unchanged; an
+  escaped `\>` or `\<` does not count as a redirect.
+- **A newline inside quotes is data**: every Bash hook keeps it in its segment, so the
+  flags after it are still checked. When a command holds an unquoted `#` comment, a `<<`
+  heredoc or unbalanced quotes, the quote-aware parser could disagree with the shell: the
+  read-only hooks then refuse the command, and the crew and Mate hooks fall back to a
+  quote-blind split PLUS a raw scan of the whole command. Residual: on the Mate, that raw
+  scan can refuse a commented command whose text merely mentions a denied op.
+- **Read-only lanes refuse more** (`ship-reviewer`, `ship-lookout`, the Bosun): no `env` or
+  `xargs`; no `$(…)`, `${…}`, `$[…]`, `$~` or `<(…)` and no backtick (escaped or not)
+  outside single quotes (`$VAR` still works); no zsh `=(…)` or glob
+  qualifiers; no unquoted `#` comments, no `<<` heredocs (`<<<` still works) and no
+  escaped `\<`, `\>` or `\&` outside quotes; no file redirects (`2>/dev/null` and `2>&1`
+  still work); no write or exec flags on read tools (`sort -o`, `tree -o/-R`, `fd -x`,
+  `rg --pre`, `yq -i`, `less -o`, `git --output`, `git fetch` with a refspec, a second
+  operand to `uniq`/`xxd`); and curl and tar accept only a read-only option list (curl: no
+  `-o`, `-O`, `-D`, `-c`, `-w`, …; tar: `-t -v -f -z -j -J`, `--list --file --verbose`).
+  `sort tree fd rg ag yq less more tar curl find git file printf uniq xxd gh pr-buddy` also
+  take only literal arguments: no `$`, `{` or `}` outside single quotes (a reflog `@{u}` is
+  fine) and no unquoted glob or paren. Single-quote a regex (`rg 'end$'`) and gh's
+  `{owner}/{repo}` placeholders; quote glob patterns or pass them as an option
+  (`rg foo -g '*.py'`). Allow-listed commands must be named exactly: a command run by path
+  (`./ls`, `dir/../bin/x`) is refused, and `git fetch-pack` / `remote-ext` /
+  `checkout-index` no longer pass as `fetch` / `remote` / `checkout`. The Bosun's write
+  helper must be run exactly as `python3 modules/autonomous/scripts/bosun_emit.py …` (the
+  old `/usr/bin/env python3 …` form is refused), from the ship root, in a command with no
+  `cd`: the path is relative to the Bosun's working directory, not pinned to the hook's
+  own checkout. If a reviewer or Bosun workflow of yours
+  relied on one of these, move it to a script the Mate runs, or (Bosun only) to a
+  read-only tool in `bosun-allow-local.sh`, which may name a script by path.
+- **Intended new false blocks**, so you recognise them: `curl -w '%{http_code}'`; an
+  unquoted glob on git or rg (`git diff -- *.py`, `rg foo src/*.py`); `$VAR` on an
+  arm-bearing tool (`rg "$PAT"`, `gh pr view $PR`); `${VAR}` anywhere (write `$VAR`); any
+  parameter subscript such as `$path[1]` or `$00[1]`; a `printf` operand containing `[` or
+  `=` (zsh math-evaluates both); an unquoted `gh api repos/{owner}/…`; `yq --indent` (use
+  `-I`); a leading `# note` line in a read-only command; and, on the crew list,
+  `server & sleep 3` (the second command must be allow-listed too).
+- **Bosun drop bodies:** put them in single quotes. A backtick or `$(…)` inside double quotes
+  would run, so the hook refuses it.
+
+**Mate deny seam:** if you added patterns to `mate_check_deployment()` in
+`modules/autonomous/hooks/validate-mate-bash.sh`, the sync overwrote them (it always did).
+Move them to `modules/autonomous/hooks/mate-deny-local.sh`: copy
+`modules/autonomous/templates/mate-deny-local.sh`, put your checks inside
+`check_denied_local`, and run `bash modules/autonomous/tests/test-mate-bash.sh`. The file is
+gitignored and never synced. It runs in a subshell with its stdout sent to stderr, so it
+can only add denies. If it fails to load, exits early, or is a dangling symlink, every
+Mate Bash call is blocked until you fix it. All its runs for one command share one budget
+of `MATE_DENY_LOCAL_TIMEOUT` seconds (a whole number, default 10); past it the command is
+blocked and the file's whole process group is killed, background children included.
+
+**Known limit on the Mate hook:** it is a deny-list that reads text, so arguments the shell
+builds at run time (`gh api -X ${m:-DELETE} …`) can still slip past it. The read-only
+lanes close that by requiring literal arguments; the Mate does not, because it runs
+`gh pr view $PR`-style commands all day. Run the Mate in a sandbox.
+
+**Doctrine (optional keys, default off):**
+- `night_rotate_down: auto` and `effort_night` in `mate.local.md` (night-economy): a night or
+  weekend wind-down rotates down without asking. `ship-up.sh` now honours `SHIP_MATE_EFFORT`.
+- Bosun quiet ticks may pace up to 3600s (`bosun-loop.md` → "Self-pacing by heat"). That
+  was measured on Claude Code CLI 2.1.325 (2026-11-15); on other versions, check your
+  daemon log for idle retires before going past 1500s.
+- `mate-event-driven.md` explains the ~60-minute idle retire and when a Mate keepalive is
+  needed (only with a hook-based wake watcher; the default Monitor path needs none).
 
 ---
 

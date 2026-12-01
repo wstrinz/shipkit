@@ -74,7 +74,10 @@ rg -n \
   <files>
 ```
 
-A clean pass prints nothing (`rg` exits 1). **An empty result proves nothing until you've seen
+A clean pass prints nothing and `rg` exits **1**. Exit **2** is an error (a bad pattern, a
+missing path) that may have scanned nothing, so treat it as a FAIL and never send stderr to
+`/dev/null`. Use `rg`, not `grep -P`: BSD grep on macOS has no `-P`, and its usage error
+exits 2 with no matches. **An empty result proves nothing until you've seen
 the sweep find something**, so run this positive control once per session. Every term matches
 its own line, so the two numbers it prints must be equal:
 

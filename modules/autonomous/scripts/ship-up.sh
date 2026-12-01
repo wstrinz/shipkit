@@ -12,6 +12,7 @@
 # MODEL: set SHIP_MATE_MODEL to pick the launched Mate's model (absent → the CLI default).
 # This is the seam the night-economy module's day/night rotation uses (economy model
 # overnight, day model on the morning rotation, self-escalation via a fresh rotation).
+# SHIP_MATE_EFFORT (optional) passes --effort the same way (e.g. medium for a night Mate).
 #
 # The Mate boots EVENT-DRIVEN via /ship-watch-start (which itself bootstraps the Bosun via
 # launch-bosun.sh --ensure). It does NOT run /loop — the Bosun owns the heartbeat.
@@ -114,7 +115,11 @@ PY
 }
 
 mcp_args() { [ -f "$MCP_CFG" ] && printf '%s' "--strict-mcp-config --mcp-config $MCP_CFG"; }
-model_args() { [ -n "${SHIP_MATE_MODEL:-}" ] && printf '%s' "--model $SHIP_MATE_MODEL"; }
+model_args() {
+  [ -n "${SHIP_MATE_MODEL:-}" ] && printf '%s ' "--model $SHIP_MATE_MODEL"
+  [ -n "${SHIP_MATE_EFFORT:-}" ] && printf '%s' "--effort $SHIP_MATE_EFFORT"
+  return 0
+}
 
 launch_cmd() {
   echo "printf '%s' \"$MATE_PROMPT\" | claude --bg --agent ship-mate \\"
@@ -126,6 +131,7 @@ launch_cmd() {
 do_launch_mate() {
   echo "── launching bg Mate ─────────────────────────────"
   [ -n "${SHIP_MATE_MODEL:-}" ] && echo "  model: $SHIP_MATE_MODEL (SHIP_MATE_MODEL)"
+  [ -n "${SHIP_MATE_EFFORT:-}" ] && echo "  effort: $SHIP_MATE_EFFORT (SHIP_MATE_EFFORT)"
   # shellcheck disable=SC2046
   printf '%s' "$MATE_PROMPT" | sbx --bg --agent ship-mate \
     --permission-mode bypassPermissions $(mcp_args) $(model_args)

@@ -66,9 +66,16 @@ All paths are relative to the ship root.
      threshold to 2× this value, so a slow self-pace doesn't read as "dead Bosun" and
      double-launch a duplicate heartbeat owner at the next Mate boot (see DECISIONS.md).
    - `ScheduleWakeup` with a delay chosen by **HEAT**, not a fixed clock: hot (red CI /
-     fresh maintainer comment on a tracked PR) → short (e.g. 60–180s); quiet → long (e.g.
-     900–1800s). Pass the same `/loop` input verbatim so the loop re-enters. A Monitor you
-     armed on PR comments is the primary wake; ScheduleWakeup is the fallback floor.
+     fresh maintainer comment on a tracked PR) → short (e.g. 60–180s); moving → 900–1500s;
+     quiet two ticks running → up to 3600s (lower during your operator's working hours).
+     Pass the same `/loop` input verbatim so the loop re-enters. A Monitor you armed on PR
+     comments is the primary wake; ScheduleWakeup is the fallback floor.
+   - **Never end a tick without scheduling the next one.** An idle session with nothing
+     pending is retired at ~60 min; a pending wakeup keeps it alive
+     ([bosun-loop.md](../../bosun-loop.md) → "Self-pacing by heat" has the measurements and
+     the CLI-version caveat).
+   - Drop bodies passed to `bosun_emit.py` go in **single** quotes: inside double quotes a
+     backtick or `$(…)` would run, and the hook refuses it.
 
 ## Bounds (do not exceed)
 - **Read-only on everything external.** No posts, comments, approvals, merges, deploys,
