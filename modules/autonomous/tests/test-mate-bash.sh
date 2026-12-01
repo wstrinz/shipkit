@@ -455,6 +455,21 @@ line two'"
 check 2 ship-mate "echo \$\$'\\' ; gh pr comment 5 --body hi ; echo '\\'"
 check 2 ship-mate "echo \$\$\$\$'\\' ; gh issue create --title x ; echo '\\'"
 check 0 ship-mate "printf \$'a\\\\tb\\\\n'"
+# A nested "…" holding a ' inside "${x:-…}" is a quote level the splitter does not model: it
+# joined the next line into the echo segment, which then got anchored checks only.
+D1Q="echo \"\${x:-\"a'b\"}\""
+check 2 ship-mate "$D1Q
+gh pr comment 5 --body hi
+$D1Q"
+check 2 ship-mate "$D1Q
+gh issue create --title x
+$D1Q"
+check 2 ship-mate "$D1Q
+gh pr create --title t
+$D1Q"
+check 0 ship-mate 'echo "${x:-y}"
+ls -la'
+check 0 ship-mate 'echo "${HOME}/x" && git status'
 
 echo "=== Non-Mate agents pass through (ALLOW) ==="
 check 0 ship-crew 'gh pr merge 5'

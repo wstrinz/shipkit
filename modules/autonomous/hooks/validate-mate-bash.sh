@@ -179,12 +179,14 @@ ship_seg_bare_interpreter() {
 #   - no command substitution ($( or backtick) anywhere in the segment, and
 #   - no $'…' ANSI-C quoting (W2 fix N2: the quote-char stripper removes only
 #     bare '/" characters, so $'main' would face an anchored check as $main and
-#     dodge the boundary-anchored ref match — force the RAW scan instead).
+#     dodge the boundary-anchored ref match — force the RAW scan instead), and
+#   - no ${…} or $[…]: a quoted word nested inside them ("${x:-"a'b"}") is a quote
+#     level the splitter does not model, so the segment may hold several commands.
 # Everything else (wrappers, interpreters, env-prefixes, unknown commands) gets the
 # RAW substring scan — i.e. the original, stricter behavior.
 ship_seg_transparent() {
   local seg="$1" safe="$2" w
-  case "$seg" in *'$('*|*'`'*|*\$\'*) return 1 ;; esac
+  case "$seg" in *'$('*|*'`'*|*\$\'*|*'${'*|*'$['*) return 1 ;; esac
   w=$(ship_first_word "$seg")
   [ -z "$w" ] && return 1
   case "$safe" in *" $w "*) return 0 ;; esac

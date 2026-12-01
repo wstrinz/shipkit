@@ -350,6 +350,25 @@ check ALLOW 'printf "a\nb"'
 check ALLOW 'echo "path\to\file"'
 check ALLOW 'grep -rn "\bmain\b" src/'
 
+# A nested "…" holding a ' inside "${x:-…}" is a quote level the splitter does not model: it
+# joined the next line into the echo segment, which then got anchored checks only.
+D1Q="echo \"\${x:-\"a'b\"}\""
+check BLOCK "$D1Q
+git push origin feat
+$D1Q"
+check BLOCK "$D1Q
+git commit -m x
+$D1Q"
+check BLOCK "$D1Q
+gh pr merge 5
+$D1Q"
+check BLOCK "echo \"\$[1]\${x:-\"a'b\"}\"
+git push origin feat
+$D1Q"
+check ALLOW 'echo "${x:-y}"
+ls -la'
+check ALLOW 'echo "${HOME}/x" && git status'
+
 echo ""
 echo "---"
 echo "Passed: $PASS  Failed: $FAIL"
