@@ -368,6 +368,16 @@ $D1Q"
 check ALLOW 'echo "${x:-y}"
 ls -la'
 check ALLOW 'echo "${HOME}/x" && git status'
+# After that line an escaped quote let the splitter re-sync LATER, so the payload landed in
+# a segment with no ${ in it. ${, $(, $[ or a backtick inside double quotes is now unsplittable.
+d2() { printf '%s\n%s\n%s\n%s\n%s' "$1" "echo x'" "ls '" "$2" "echo \\'"; }
+D2B="echo \"\${x:-\"a'b\"}\""; D2S="echo \"\$(echo \"a'b\")\""; D2T="echo \"\`echo \"a'b\"\`\""
+check BLOCK "$(d2 "$D2B" "git push origin feat")"
+check BLOCK "$(d2 "$D2S" "git push origin feat")"
+check BLOCK "$(d2 "$D2T" "git push origin feat")"
+check BLOCK "$(d2 "$D2B" "gh pr comment 5 --body hi")"
+check ALLOW 'echo "today is $(date)"'
+check ALLOW 'echo "$HOME/x"'
 
 echo ""
 echo "---"

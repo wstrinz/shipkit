@@ -76,8 +76,9 @@ ship_collapse_continuations() {
 # shell could still disagree; the caller must then fail closed (the read-only hooks
 # refuse; crew and Mate fall back to ship_naive_split PLUS a whole-command raw scan):
 # unbalanced quotes, an unquoted `#` starting a word (a comment: a quote char inside it
-# desyncs the parse), or an unquoted `<<` heredoc (its body is literal text). `<<<` is
-# a here-string and is fine.
+# desyncs the parse), an unquoted `<<` heredoc (its body is literal text), or `${`, `$(`,
+# `$[` or a backtick INSIDE double quotes (the shell nests quotes there, a level this
+# parser does not model). `<<<` is a here-string and is fine.
 ship_split_segments() {
   printf '%s\n' "$1" | awk -v sq="'" '
     BEGIN { q = ""; bad = 0 }
@@ -89,6 +90,7 @@ ship_split_segments() {
         c = substr(line, i, 1)
         if (q != "") {
           if ((q == "\"" || q == "ansi") && c == "\\") { printf "%s", substr(line, i, 2); i += 2; continue }
+          if (q == "\"" && (c == "`" || (c == "$" && index("{([", substr(line, i + 1, 1))))) bad = 1
           if (c == q || (q == "ansi" && c == sq)) q = ""
           printf "%s", c; i++; continue
         }

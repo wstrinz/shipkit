@@ -470,6 +470,17 @@ $D1Q"
 check 0 ship-mate 'echo "${x:-y}"
 ls -la'
 check 0 ship-mate 'echo "${HOME}/x" && git status'
+# After that line an escaped quote let the splitter re-sync LATER, so the payload landed in
+# a segment with no ${ in it. ${, $(, $[ or a backtick inside double quotes is now unsplittable.
+d2() { printf '%s\n%s\n%s\n%s\n%s' "$1" "echo x'" "ls '" "$2" "echo \\'"; }
+D2B="echo \"\${x:-\"a'b\"}\""; D2S="echo \"\$(echo \"a'b\")\""; D2T="echo \"\`echo \"a'b\"\`\""
+check 2 ship-mate "$(d2 "$D2B" "gh pr comment 5 --body hi")"
+check 2 ship-mate "$(d2 "$D2S" "gh pr comment 5 --body hi")"
+check 2 ship-mate "$(d2 "$D2T" "gh pr comment 5 --body hi")"
+check 2 ship-mate "$(d2 "$D2B" "gh issue create --title x")"
+check 0 ship-mate "$(d2 "$D2B" "git push origin feat")"
+check 0 ship-mate 'git commit -m "$(cat /tmp/msg.txt)"'
+check 0 ship-mate 'gh pr create --draft --title t --body "$(cat /tmp/b.md)"'
 
 echo "=== Non-Mate agents pass through (ALLOW) ==="
 check 0 ship-crew 'gh pr merge 5'
