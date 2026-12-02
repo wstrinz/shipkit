@@ -72,13 +72,18 @@ ship_collapse_continuations() {
 
 # Quote-aware split: one segment per line, splitting on UNQUOTED && || | ; & and
 # newlines. A newline INSIDE quotes is data, so it stays in its segment (as a space).
-# ANSI-C $'…' is modelled (\' does not close it). Exit 3 whenever this parser and the
-# shell could still disagree; the caller must then fail closed (the read-only hooks
+# ANSI-C $'…' is modelled (\' does not close it). Exit 3 when this parser KNOWS it
+# cannot follow the shell; the caller must then fail closed (the read-only hooks
 # refuse; crew and Mate fall back to ship_naive_split PLUS a whole-command raw scan):
 # unbalanced quotes, an unquoted `#` starting a word (a comment: a quote char inside it
-# desyncs the parse), an unquoted `<<` heredoc (its body is literal text), or `${`, `$(`,
-# `$[` or a backtick INSIDE double quotes (the shell nests quotes there, a level this
-# parser does not model). `<<<` is a here-string and is fine.
+# desyncs the parse), an unquoted `<<` heredoc (its body is literal text), `${`, `$(`,
+# `$[` or a backtick INSIDE double quotes (the shell nests quotes there), an unquoted
+# backtick (the shell ignores quotes up to the closing one), or `((`/`$((`/`$[` (zsh
+# lexes math with quote chars literal). `<<<` is a here-string and is fine.
+# CONTRACT: exit 0 does NOT prove agreement. A desync that crosses a line end hides the
+# following lines inside one segment, so a caller relying on per-segment checks MUST also
+# scan the newline-joined command whenever ship_lines_joined says a quote stayed open at
+# a line end (crew and Mate do; the read-only hooks refuse the constructs instead).
 ship_split_segments() {
   printf '%s\n' "$1" | awk -v sq="'" '
     BEGIN { q = ""; bad = 0 }
@@ -104,6 +109,7 @@ ship_split_segments() {
         if (c == "\\") { printf "%s", substr(line, i, 2); i += 2; lp = "x"; pr = 0; continue }
         if (c == "#" && index(" \t;|&()<>", lp)) bad = 1
         if (c == "<" && substr(line, i + 1, 1) == "<" && lp != "<" && substr(line, i + 2, 1) != "<") bad = 1
+        if (c == "`" || (c == "(" && substr(line, i + 1, 1) == "(") || (c == "$" && substr(line, i + 1, 1) == "[")) bad = 1
         if (substr(line, i, 2) == "&&" || substr(line, i, 2) == "||") { printf "\n"; i += 2; lp = " "; pr = 0; continue }
         if (c == "|" || c == ";") { printf "\n"; i++; lp = " "; pr = 0; continue }
         # A bare `&` separates commands too (`a & b` runs both). Not a separator in an
@@ -126,6 +132,30 @@ ship_split_segments() {
 # does not exempt it).
 ship_naive_split() {
   printf '%s\n' "$1" | perl -pe 's/\s*(?:\&\&|\|\||\||;|(?:(?<![<>])|(?<=\\[<>]))\&(?!>))\s*/\n/g'
+}
+
+# Did a quote stay open across a line end (exit 0 = yes)? The SAME quote model as
+# ship_split_segments, where a yes means lines were joined into one segment.
+ship_lines_joined() {
+  printf '%s\n' "$1" | awk -v sq="'" '
+    BEGIN { q = ""; j = 0 }
+    {
+      if (NR > 1 && q != "") j = 1
+      line = $0; n = length(line); i = 1
+      while (i <= n) {
+        c = substr(line, i, 1)
+        if (q != "") {
+          if ((q == "\"" || q == "ansi") && c == "\\") { i += 2; continue }
+          if (c == q || (q == "ansi" && c == sq)) q = ""
+          i++; continue
+        }
+        if (c == "$" && substr(line, i + 1, 1) == sq) { q = "ansi"; i += 2; continue }
+        if (c == sq || c == "\"") { q = c; i++; continue }
+        if (c == "\\") { i += 2; continue }
+        i++
+      }
+    }
+    END { exit (j ? 0 : 1) }'
 }
 
 # First whitespace-delimited word of a segment.

@@ -378,6 +378,22 @@ check BLOCK "$(d2 "$D2T" "git push origin feat")"
 check BLOCK "$(d2 "$D2B" "gh pr comment 5 --body hi")"
 check ALLOW 'echo "today is $(date)"'
 check ALLOW 'echo "$HOME/x"'
+# An unquoted backtick (all shells) or zsh math `$((…##'))` hides a quote from the shell but
+# not from the splitter. Those are unsplittable now, and whenever an open quote joins lines
+# the whole command is raw-scanned too (the joined-text floor).
+D10B="echo \`echo \\\\'\`"; D11M="echo \$((1+##'))"
+check BLOCK "$(d2 "$D10B" "git push origin feat")"
+check BLOCK "$(d2 "$D10B" "gh pr comment 5 --body hi")"
+check BLOCK "$(d2 "$D11M" "git push origin feat")"
+check BLOCK "grep -n 'a
+x' README.md ; echo 'b
+git push origin feat
+c'"
+check ALLOW 'echo $((1+2))'
+check ALLOW 'ls -la
+git status'
+check ALLOW "grep -n 'a
+b' README.md"
 
 echo ""
 echo "---"

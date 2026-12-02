@@ -481,6 +481,26 @@ check 2 ship-mate "$(d2 "$D2B" "gh issue create --title x")"
 check 0 ship-mate "$(d2 "$D2B" "git push origin feat")"
 check 0 ship-mate 'git commit -m "$(cat /tmp/msg.txt)"'
 check 0 ship-mate 'gh pr create --draft --title t --body "$(cat /tmp/b.md)"'
+# An unquoted backtick (all shells) or zsh math `$((…##'))` hides a quote from the shell but
+# not from the splitter. Those are unsplittable now, and whenever an open quote joins lines
+# the whole command is raw-scanned too (the joined-text floor; a multi-line -m that names a
+# confirm-tier op re-blocks, as before the newline-as-data change: use git commit -F).
+D10B="echo \`echo \\\\'\`"; D11M="echo \$((1+##'))"; D11C="((1+##'))"
+check 2 ship-mate "$(d2 "$D10B" "gh pr comment 5 --body hi")"
+check 2 ship-mate "$(d2 "$D10B" "gh issue create --title x")"
+check 2 ship-mate "$(d2 "$D10B" "gh api -X DELETE repos/O/R/git/refs/heads/B")"
+check 2 ship-mate "$(d2 "$D11M" "gh pr comment 5 --body hi")"
+check 2 ship-mate "$(d2 "$D11C" "gh pr comment 5 --body hi")"
+check 2 ship-mate "git commit -m 'subject
+
+gh pr comment 5 --body hi'"
+check 0 ship-mate "$(d2 "$D10B" "git push origin feat")"
+check 0 ship-mate "git commit -m 'subject
+
+body line'"
+check 0 ship-mate 'git log --oneline -3
+git status'
+check 0 ship-mate 'echo $((1+2))'
 
 echo "=== Non-Mate agents pass through (ALLOW) ==="
 check 0 ship-crew 'gh pr merge 5'
