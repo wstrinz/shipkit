@@ -57,37 +57,92 @@ ship_collapse_continuations() {
   printf '%s\n' "$1" | perl -0777 -pe 's/(?<!\\)((?:\\\\)*)\\\n/$1/g'
 }
 
-# Quote-aware split: one segment per line, splitting on UNQUOTED && || | ; and
-# newlines. Exit 3 when quotes are unbalanced — caller MUST fall back to
-# ship_naive_split (more fragments → over-block → fail-closed).
+# Quote-aware split: one segment per line, splitting on UNQUOTED && || | ; & and
+# newlines. A newline INSIDE quotes is data, so it stays in its segment (as a space).
+# ANSI-C $'…' is modelled (\' does not close it). Exit 3 when this parser KNOWS it
+# cannot follow the shell; the caller must then fail closed (the read-only hooks
+# refuse; crew and Mate fall back to ship_naive_split PLUS a whole-command raw scan):
+# unbalanced quotes, an unquoted `#` starting a word (a comment: a quote char inside it
+# desyncs the parse), an unquoted `<<` heredoc (its body is literal text), `${`, `$(`,
+# `$[` or a backtick INSIDE double quotes (the shell nests quotes there), an unquoted
+# backtick (the shell ignores quotes up to the closing one), or `((`/`$((`/`$[` (zsh
+# lexes math with quote chars literal). `<<<` is a here-string and is fine.
+# CONTRACT: exit 0 does NOT prove agreement. A desync that crosses a line end hides the
+# following lines inside one segment, so a caller relying on per-segment checks MUST also
+# scan the newline-joined command whenever ship_lines_joined says a quote stayed open at
+# a line end (crew and Mate do; the read-only hooks refuse the constructs instead).
 ship_split_segments() {
   printf '%s\n' "$1" | awk -v sq="'" '
-    BEGIN { q = "" }
+    BEGIN { q = ""; bad = 0 }
     {
       line = $0
-      if (NR > 1) printf "\n"
-      i = 1; n = length(line)
+      if (NR > 1) printf "%s", (q != "" ? " " : "\n")
+      i = 1; n = length(line); lp = " "; pr = 0
       while (i <= n) {
         c = substr(line, i, 1)
         if (q != "") {
-          if (q == "\"" && c == "\\") { printf "%s", substr(line, i, 2); i += 2; continue }
-          if (c == q) q = ""
+          if ((q == "\"" || q == "ansi") && c == "\\") { printf "%s", substr(line, i, 2); i += 2; continue }
+          if (q == "\"" && (c == "`" || (c == "$" && index("{([", substr(line, i + 1, 1))))) bad = 1
+          if (c == q || (q == "ansi" && c == sq)) q = ""
           printf "%s", c; i++; continue
         }
-        if (c == sq || c == "\"") { q = c; printf "%s", c; i++; continue }
-        if (c == "\\") { printf "%s", substr(line, i, 2); i += 2; continue }
-        if (substr(line, i, 2) == "&&" || substr(line, i, 2) == "||") { printf "\n"; i += 2; continue }
-        if (c == "|" || c == ";") { printf "\n"; i++; continue }
+        # bash reads two dollars before a single quote as $$ (the PID) then a PLAIN quote,
+        # and three as $$ then ANSI-C. Rather than count the run, an ANSI-C opener right
+        # after another dollar is unsplittable. (No single-quote chars in this comment.)
+        if (c == "$" && substr(line, i + 1, 1) == sq) { if (lp == "$") bad = 1; q = "ansi"; printf "%s", substr(line, i, 2); i += 2; lp = "x"; pr = 0; continue }
+        if (c == sq || c == "\"") { q = c; printf "%s", c; i++; lp = "x"; pr = 0; continue }
+        # An escaped char is a literal word char: never an operator, and never a
+        # redirect that would exempt a following `&` (`echo \>& cmd` runs cmd).
+        if (c == "\\") { printf "%s", substr(line, i, 2); i += 2; lp = "x"; pr = 0; continue }
+        if (c == "#" && index(" \t;|&()<>", lp)) bad = 1
+        if (c == "<" && substr(line, i + 1, 1) == "<" && lp != "<" && substr(line, i + 2, 1) != "<") bad = 1
+        if (c == "`" || (c == "(" && substr(line, i + 1, 1) == "(") || (c == "$" && substr(line, i + 1, 1) == "[")) bad = 1
+        if (substr(line, i, 2) == "&&" || substr(line, i, 2) == "||") { printf "\n"; i += 2; lp = " "; pr = 0; continue }
+        if (c == "|" || c == ";") { printf "\n"; i++; lp = " "; pr = 0; continue }
+        # A bare `&` separates commands too (`a & b` runs both). Not a separator in an
+        # fd duplication (`2>&1`, `>&2`, `<&3`: right after an UNESCAPED > or <) or a
+        # redirect-both (`&>f`: next char >). Must follow the `&&` test above.
+        if (c == "&") {
+          if (substr(line, i + 1, 1) == ">" || pr) { printf "%s", c; i++; lp = c; pr = 0; continue }
+          printf "\n"; i++; lp = " "; pr = 0; continue
+        }
+        pr = (c == "<" || c == ">"); lp = c
         printf "%s", c; i++
       }
     }
-    END { printf "\n"; if (q != "") exit 3 }
+    END { printf "\n"; if (q != "" || bad) exit 3 }
   '
 }
 
-# Legacy naive split (quote-blind) — the fail-closed fallback.
+# Legacy naive split (quote-blind) — the fail-closed fallback. Same separators,
+# including the bare `&` with the same two redirect exemptions (an ESCAPED < or >
+# does not exempt it).
 ship_naive_split() {
-  printf '%s\n' "$1" | perl -pe 's/\s*(\&\&|\|\||\||;)\s*/\n/g'
+  printf '%s\n' "$1" | perl -pe 's/\s*(?:\&\&|\|\||\||;|(?:(?<![<>])|(?<=\\[<>]))\&(?!>))\s*/\n/g'
+}
+
+# Did a quote stay open across a line end (exit 0 = yes)? The SAME quote model as
+# ship_split_segments, where a yes means lines were joined into one segment.
+ship_lines_joined() {
+  printf '%s\n' "$1" | awk -v sq="'" '
+    BEGIN { q = ""; j = 0 }
+    {
+      if (NR > 1 && q != "") j = 1
+      line = $0; n = length(line); i = 1
+      while (i <= n) {
+        c = substr(line, i, 1)
+        if (q != "") {
+          if ((q == "\"" || q == "ansi") && c == "\\") { i += 2; continue }
+          if (c == q || (q == "ansi" && c == sq)) q = ""
+          i++; continue
+        }
+        if (c == "$" && substr(line, i + 1, 1) == sq) { q = "ansi"; i += 2; continue }
+        if (c == sq || c == "\"") { q = c; i++; continue }
+        if (c == "\\") { i += 2; continue }
+        i++
+      }
+    }
+    END { exit (j ? 0 : 1) }'
 }
 
 # First whitespace-delimited word of a segment.
@@ -129,12 +184,14 @@ ship_seg_bare_interpreter() {
 #   - no command substitution ($( or backtick) anywhere in the segment, and
 #   - no $'…' ANSI-C quoting (W2 fix N2: the quote-char stripper removes only
 #     bare '/" characters, so $'main' would face an anchored check as $main and
-#     dodge the boundary-anchored ref match — force the RAW scan instead).
+#     dodge the boundary-anchored ref match — force the RAW scan instead), and
+#   - no ${…} or $[…]: a quoted word nested inside them ("${x:-"a'b"}") is a quote
+#     level the splitter does not model, so the segment may hold several commands.
 # Everything else (wrappers, interpreters, env-prefixes, unknown commands) gets the
 # RAW substring scan — i.e. the original, stricter behavior.
 ship_seg_transparent() {
   local seg="$1" safe="$2" w
-  case "$seg" in *'$('*|*'`'*|*\$\'*) return 1 ;; esac
+  case "$seg" in *'$('*|*'`'*|*\$\'*|*'${'*|*'$['*) return 1 ;; esac
   w=$(ship_first_word "$seg")
   [ -z "$w" ] && return 1
   case "$safe" in *" $w "*) return 0 ;; esac
@@ -339,9 +396,17 @@ check_allowed() {
 # MAIN: quote-aware split → per-segment deny (anchored for transparent
 # segments, raw for everything else) → per-segment allow-list.
 # ============================================================
+# The joined-text floor: naive fragments can start mid-quote (unsplittable), and lines
+# JOINED by an open quote may hide a misread quote (the splitter's contract). Either way
+# raw-scan the WHOLE command with its newlines joined.
+CREW_FLOOR=0
 if ! SEGMENTS=$(ship_split_segments "$COMMAND"); then
-  SEGMENTS=$(ship_naive_split "$COMMAND")   # unbalanced quotes → fail-closed fallback
+  SEGMENTS=$(ship_naive_split "$COMMAND")   # fail-closed fallback (see ship_split_segments)
+  CREW_FLOOR=1
+else
+  case "$COMMAND" in *$'\n'*) ship_lines_joined "$COMMAND" && CREW_FLOOR=1 ;; esac
 fi
+[ "$CREW_FLOOR" = 1 ] && crew_check_raw "$(printf '%s' "$COMMAND" | tr '\n' ' ')"
 # W2 fix N3: zero segments from BOTH splitters → fail CLOSED, not open.
 if [ -z "$(printf '%s' "$SEGMENTS" | tr -d '[:space:]')" ]; then
   SEGMENTS=$(ship_naive_split "$COMMAND")

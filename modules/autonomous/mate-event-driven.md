@@ -37,7 +37,32 @@ self-perpetuates into a Mate-side loop, which this design forbids: the wake-moni
 drops + crew `<task-notification>`s re-invoke the session on real events without any timer.
 Anything periodic is the Bosun's job. Never poll for crew; a backgrounded crew re-invokes the
 Mate when it finishes. (This is the canonical statement of the no-timer invariant — other
-docs point here; history in `DECISIONS.md`.)
+docs point here; history in `DECISIONS.md`. Its one exception, a keepalive that only a
+hook-based wake watcher needs, is below.)
+
+### Idle retire, and the one timer you may need
+
+Every runtime figure in this subsection was measured on Claude Code CLI 2.1.325
+(2026-11-15) unless marked otherwise; re-check on your version. The background daemon
+retires a session that sits idle with **nothing pending** for about 60 minutes. A pending
+`ScheduleWakeup` counts as pending; a hook, even one parked waiting to wake you, does not.
+
+- **On the wake-monitor path (this kit's default) you need no timer.** A Monitor watch
+  ends after at most 30 minutes (the documented limit, checked 2026-11-12) and its re-arm is
+  a turn, so the session never idles 60 minutes.
+- **If you replace the Monitor with a hook-based watcher** (a `Stop` hook with
+  `asyncRewake: true`, which wakes an idle session in about 2s, reaches the model through
+  its stderr, and re-arms at every turn end), an idle Mate *will* be retired at 60 minutes.
+  The reference ship runs that shape and allows exactly **one** Mate timer for it, a
+  keepalive: at the end of every turn,
+  `ScheduleWakeup(delaySeconds: 3300, prompt: "Mate keepalive: beat the lock, glance at
+  inbox/drops, re-schedule the keepalive, stop.")`. Re-scheduling supersedes the pending one,
+  so exactly one stays pending, about 55 minutes after the last turn. The keepalive turn
+  beats the lock, glances at the drops, re-schedules and stops; it does no sweep. The
+  runtime clamps `delaySeconds` to [60, 3600]. A chain of same-prompt wakeups ages out after
+  7 days (read from the CLI 2.1.325 build, not observed), so a Mate that never rotates may
+  lose it within a week. This kit does not ship that watcher yet: it needs a seat stamp in `mate-lock.py`, so
+  a watcher wired in a global `settings.json` can tell the Mate's session from every other.
 
 ## What a wake does (the per-wake handler, not a periodic tick)
 
@@ -101,8 +126,10 @@ A headless Mate can't get in-band confirmation, so it **surfaces** Confirm-first
 (drop / queue / Awaiting-Captain); it never executes them. The hooks are a backstop for the
 Mate's own over-eagerness — the `mate.md` discipline still governs.
 
-Per-deployment exceptions are **seams in the hook, not discipline**: the
-`mate_check_deployment` override block (your surfaces) and the push-to-main carve-out
-seam (`MATE_PUSH_MAIN_CARVEOUT` — an explicit-URL-only exception for at most one
-publish repo, force-push never; ships empty). Populate them in the hook file itself and
-extend the live-fire test suite when you do.
+Per-deployment exceptions are **seams, not discipline**. Your surfaces (deploy, prod-write,
+chat, tracker) go in `hooks/mate-deny-local.sh` (copy `templates/mate-deny-local.sh`; it is
+gitignored and never synced, runs in a subshell so it can only add denies, and fails closed
+if broken). The push-to-main carve-out seam (`MATE_PUSH_MAIN_CARVEOUT` — an explicit-URL-only
+exception for at most one publish repo, force-push never; ships empty) still lives in the
+hook file itself, so re-apply it after a sync. Extend the live-fire test suite when you
+populate either.

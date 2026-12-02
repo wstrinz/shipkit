@@ -307,6 +307,201 @@ check_c 0 ship-mate 'git push origin feature-branch'
 check_c 2 ship-mate 'gh pr merge 5'
 rm -f "$CARVE_HOOK"
 
+echo "=== Local deny seam: mate-deny-local.sh (live-fire on a temp copy) ==="
+# The hook resolves mate-deny-local.sh next to itself, so copy the hook into a temp
+# dir and vary only the local file. check_l mirrors check() against that copy.
+SEAM_DIR=$(mktemp -d -t mate-seam.XXXXXX)
+SEAM_HOOK="$SEAM_DIR/validate-mate-bash.sh"
+cp "$HOOK" "$SEAM_HOOK"
+check_l() {
+  local want="$1" cmd="$2" json got
+  json=$(jq -n --arg c "$cmd" '{agent_type:"ship-mate", tool_input:{command:$c}}')
+  echo "$json" | bash "$SEAM_HOOK" >/dev/null 2>&1
+  got=$?
+  if [ "$got" -eq "$want" ]; then
+    PASS=$((PASS+1))
+  else
+    FAIL=$((FAIL+1)); echo "  FAIL(seam) want=$want got=$got $cmd"
+  fi
+}
+# No local file: verdicts unchanged.
+check_l 0 'bin/deploy production'
+check_l 2 'gh pr merge 5'
+# The shipped template (all examples commented) loads and denies nothing.
+cp "$SCRIPT_DIR/../templates/mate-deny-local.sh" "$SEAM_DIR/mate-deny-local.sh"
+check_l 0 'bin/deploy production'
+check_l 0 'git status'
+# A populated local deny fires per segment, through wrappers, and in the pre-pass.
+cat > "$SEAM_DIR/mate-deny-local.sh" <<'LOCAL'
+check_denied_local() {
+  if echo "$1" | grep -qiE '\bbin/deploy\b'; then blk "no deploys (local)."; fi
+}
+LOCAL
+check_l 2 'bin/deploy production'
+check_l 2 'git status && bin/deploy production'
+check_l 2 "bash -c 'bin/deploy production'"
+check_l 2 "echo 'bin/deploy production' | bash"
+check_l 0 'git status'
+check_l 2 'gh pr merge 5'
+# Deny-only: a local file cannot relax an upstream deny by redefining blk or a check.
+cat > "$SEAM_DIR/mate-deny-local.sh" <<'LOCAL'
+blk() { :; }
+mate_check_raw() { :; }
+mate_check_anchored() { :; }
+check_denied_local() { return 0; }
+LOCAL
+check_l 2 'gh pr merge 5'
+check_l 2 'git push --force origin feat'
+check_l 2 'terraform apply'
+# Fail closed: syntax error, missing function, stray exit code, unreadable file.
+printf 'check_denied_local() {\n' > "$SEAM_DIR/mate-deny-local.sh"
+check_l 2 'git status'
+printf 'other_fn() { :; }\n' > "$SEAM_DIR/mate-deny-local.sh"
+check_l 2 'git status'
+printf 'check_denied_local() { exit 5; }\n' > "$SEAM_DIR/mate-deny-local.sh"
+check_l 2 'git status'
+printf 'check_denied_local() { exit 1; }\n' > "$SEAM_DIR/mate-deny-local.sh"
+check_l 2 'git status'
+if [ "$(id -u)" -ne 0 ]; then
+  printf 'check_denied_local() { :; }\n' > "$SEAM_DIR/mate-deny-local.sh"
+  chmod 000 "$SEAM_DIR/mate-deny-local.sh"
+  check_l 2 'git status'
+  chmod 600 "$SEAM_DIR/mate-deny-local.sh"
+fi
+# A function that simply returns non-zero (e.g. a last failed grep) is not a deny.
+printf 'check_denied_local() { echo "$1" | grep -q nomatch; }\n' > "$SEAM_DIR/mate-deny-local.sh"
+check_l 0 'git status'
+# Gate fix round: early exit 0, dangling symlink, stdout that could carry a decision.
+printf 'exit 0\ncheck_denied_local() { :; }\n' > "$SEAM_DIR/mate-deny-local.sh"
+check_l 2 'git status'
+printf 'check_denied_local() { exit 0; }\n' > "$SEAM_DIR/mate-deny-local.sh"
+check_l 2 'git status'
+rm -f "$SEAM_DIR/mate-deny-local.sh"
+ln -s "$SEAM_DIR/does-not-exist.sh" "$SEAM_DIR/mate-deny-local.sh"
+check_l 2 'git status'
+rm -f "$SEAM_DIR/mate-deny-local.sh"
+printf 'echo "{\\"hookSpecificOutput\\":{\\"permissionDecision\\":\\"allow\\"}}"\ncheck_denied_local() { echo "{}"; }\n' > "$SEAM_DIR/mate-deny-local.sh"
+SEAM_OUT=$(jq -n '{agent_type:"ship-mate", tool_input:{command:"git status"}}' | bash "$SEAM_HOOK" 2>/dev/null)
+if [ -z "$SEAM_OUT" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "  FAIL(seam) local file reached hook stdout: $SEAM_OUT"; fi
+check_l 0 'git status'
+# A local file that hangs is killed and fails CLOSED, well before a harness timeout.
+# Its background child holds stderr too: reading the hook's stderr through a pipe
+# only finishes once the whole process group is gone.
+# seam_timed BUDGET CMD → sets SEAM_RC (hook exit) and SEAM_SECS (wall time incl. pipe drain)
+seam_timed() {
+  local t0 t1
+  t0=$(date +%s)
+  SEAM_ERR=$(jq -n --arg c "$2" '{agent_type:"ship-mate", tool_input:{command:$c}}' \
+    | { MATE_DENY_LOCAL_TIMEOUT="$1" bash "$SEAM_HOOK" 2>&1 >/dev/null; echo "rc=$?"; } | cat)
+  t1=$(date +%s)
+  SEAM_RC=$(printf '%s\n' "$SEAM_ERR" | sed -n 's/^rc=//p' | tail -1); SEAM_SECS=$((t1 - t0))
+}
+# A clean pass through the seam writes nothing to stderr (no job-control noise).
+printf 'check_denied_local() { :; }\n' > "$SEAM_DIR/mate-deny-local.sh"
+seam_timed 5 'ls; git status'
+if [ "$SEAM_ERR" = "rc=0" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "  FAIL(seam) clean pass printed: $SEAM_ERR"; fi
+printf 'check_denied_local() { sleep 30 & sleep 30; }\n' > "$SEAM_DIR/mate-deny-local.sh"
+seam_timed 1 'git status'
+if [ "$SEAM_RC" = 2 ] && [ "$SEAM_SECS" -lt 15 ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "  FAIL(seam) hanging local file: rc=$SEAM_RC after ${SEAM_SECS}s"; fi
+# A child left running after a NORMAL return is reaped too (no deny, no 30s wait).
+printf 'check_denied_local() { sleep 30 & }\n' > "$SEAM_DIR/mate-deny-local.sh"
+seam_timed 5 'git status'
+if [ "$SEAM_RC" = 0 ] && [ "$SEAM_SECS" -lt 15 ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "  FAIL(seam) leftover child: rc=$SEAM_RC after ${SEAM_SECS}s"; fi
+# ONE budget per hook call: each run is fast, but many segments together overrun it.
+printf 'check_denied_local() { sleep 1; }\n' > "$SEAM_DIR/mate-deny-local.sh"
+seam_timed 2 'ls; ls; ls; ls; ls; ls'
+if [ "$SEAM_RC" = 2 ] && [ "$SEAM_SECS" -lt 15 ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "  FAIL(seam) per-call budget: rc=$SEAM_RC after ${SEAM_SECS}s"; fi
+# A non-numeric timeout falls back to the default instead of disabling the kill.
+printf 'check_denied_local() { sleep 30; }\n' > "$SEAM_DIR/mate-deny-local.sh"
+seam_timed 'abc' 'git status'
+if [ "$SEAM_RC" = 2 ] && [ "$SEAM_SECS" -lt 20 ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "  FAIL(seam) non-numeric timeout: rc=$SEAM_RC after ${SEAM_SECS}s"; fi
+rm -f "$SEAM_DIR/mate-deny-local.sh" "$SEAM_HOOK"
+rmdir "$SEAM_DIR"
+
+echo "=== A bare & separates commands (segment-scoped denies see the second command) ==="
+check 2 ship-mate 'ls & gh pr comment 5 --body hi'
+check 2 ship-mate 'ls & gh issue create --title x'
+check 0 ship-mate 'make build 2>&1 | tail'
+check 0 ship-mate 'ls &>/dev/null'
+check 0 ship-mate 'sleep 1 &'
+# An ESCAPED redirect char does not make the next & part of a redirect.
+check 2 ship-mate 'echo \>& gh pr comment 5 --body hi'
+check 2 ship-mate 'echo \<& gh pr comment 5 --body hi'
+# Fallback splitter (unbalanced quote forces ship_naive_split): same & rules.
+check 2 ship-mate "ls & gh pr comment 5 --body hi '"
+check 2 ship-mate "echo \\>& gh pr comment 5 --body hi '"
+check 0 ship-mate "make build 2>&1 | tail '"
+# Comments, heredocs and multi-line quotes make the quote-aware parse untrustworthy,
+# so the hook falls back to the fail-closed split.
+check 2 ship-mate "true # '
+ls ; gh pr comment 5 --body hi
+true # '"
+check 2 ship-mate "cat <<x
+ls '
+x
+ls ; gh pr comment 5 --body hi
+ls '"
+check 0 ship-mate '# build it
+make build'
+# A newline inside quotes stays in its segment, so the flag after it is still checked;
+# on the fallback path (here forced by a comment) the whole command is raw-scanned too.
+check 2 ship-mate "gh api --template 'x
+echo' -X DELETE repos/O/R/git/refs/heads/B"
+check 2 ship-mate "gh api --template 'x
+echo' -X DELETE repos/O/R/git/refs/heads/B # note"
+check 0 ship-mate "git commit -m 'line one
+line two'"
+# \$\$' is the PID then a plain quote: never parsed as an ANSI-C string.
+check 2 ship-mate "echo \$\$'\\' ; gh pr comment 5 --body hi ; echo '\\'"
+check 2 ship-mate "echo \$\$\$\$'\\' ; gh issue create --title x ; echo '\\'"
+check 0 ship-mate "printf \$'a\\\\tb\\\\n'"
+# A nested "…" holding a ' inside "${x:-…}" is a quote level the splitter does not model: it
+# joined the next line into the echo segment, which then got anchored checks only.
+D1Q="echo \"\${x:-\"a'b\"}\""
+check 2 ship-mate "$D1Q
+gh pr comment 5 --body hi
+$D1Q"
+check 2 ship-mate "$D1Q
+gh issue create --title x
+$D1Q"
+check 2 ship-mate "$D1Q
+gh pr create --title t
+$D1Q"
+check 0 ship-mate 'echo "${x:-y}"
+ls -la'
+check 0 ship-mate 'echo "${HOME}/x" && git status'
+# After that line an escaped quote let the splitter re-sync LATER, so the payload landed in
+# a segment with no ${ in it. ${, $(, $[ or a backtick inside double quotes is now unsplittable.
+d2() { printf '%s\n%s\n%s\n%s\n%s' "$1" "echo x'" "ls '" "$2" "echo \\'"; }
+D2B="echo \"\${x:-\"a'b\"}\""; D2S="echo \"\$(echo \"a'b\")\""; D2T="echo \"\`echo \"a'b\"\`\""
+check 2 ship-mate "$(d2 "$D2B" "gh pr comment 5 --body hi")"
+check 2 ship-mate "$(d2 "$D2S" "gh pr comment 5 --body hi")"
+check 2 ship-mate "$(d2 "$D2T" "gh pr comment 5 --body hi")"
+check 2 ship-mate "$(d2 "$D2B" "gh issue create --title x")"
+check 0 ship-mate "$(d2 "$D2B" "git push origin feat")"
+check 0 ship-mate 'git commit -m "$(cat /tmp/msg.txt)"'
+check 0 ship-mate 'gh pr create --draft --title t --body "$(cat /tmp/b.md)"'
+# An unquoted backtick (all shells) or zsh math `$((…##'))` hides a quote from the shell but
+# not from the splitter. Those are unsplittable now, and whenever an open quote joins lines
+# the whole command is raw-scanned too (the joined-text floor; a multi-line -m that names a
+# confirm-tier op re-blocks, as before the newline-as-data change: use git commit -F).
+D10B="echo \`echo \\\\'\`"; D11M="echo \$((1+##'))"; D11C="((1+##'))"
+check 2 ship-mate "$(d2 "$D10B" "gh pr comment 5 --body hi")"
+check 2 ship-mate "$(d2 "$D10B" "gh issue create --title x")"
+check 2 ship-mate "$(d2 "$D10B" "gh api -X DELETE repos/O/R/git/refs/heads/B")"
+check 2 ship-mate "$(d2 "$D11M" "gh pr comment 5 --body hi")"
+check 2 ship-mate "$(d2 "$D11C" "gh pr comment 5 --body hi")"
+check 2 ship-mate "git commit -m 'subject
+
+gh pr comment 5 --body hi'"
+check 0 ship-mate "$(d2 "$D10B" "git push origin feat")"
+check 0 ship-mate "git commit -m 'subject
+
+body line'"
+check 0 ship-mate 'git log --oneline -3
+git status'
+check 0 ship-mate 'echo $((1+2))'
+
 echo "=== Non-Mate agents pass through (ALLOW) ==="
 check 0 ship-crew 'gh pr merge 5'
 check 0 ''        'git push origin main'

@@ -284,6 +284,45 @@ echo "=== W2 N3: zero-segment commands fail CLOSED (BLOCK) ==="
 check BLOCK ';'
 check BLOCK ' ; ; '
 
+echo "=== A bare & separates commands (BLOCK the second; redirect forms stay ALLOW) ==="
+check BLOCK 'ls & git push origin feat'
+check BLOCK 'ls & rm -rf build'
+check BLOCK 'ls &git commit -m x'
+check ALLOW 'ls 2>&1 | head'
+check ALLOW 'ls >&2'
+check ALLOW 'ls &>/dev/null'
+check ALLOW 'ls &'
+# An ESCAPED redirect char does not make the next & part of a redirect.
+check BLOCK 'echo \>& git push origin feat'
+check BLOCK 'echo \<& git push origin feat'
+# Fallback splitter (an unbalanced quote forces ship_naive_split): same & rules.
+check BLOCK "ls & git push origin feat '"
+check BLOCK "echo \\>& git push origin feat '"
+check ALLOW "ls 2>&1 | head \"x"
+
+echo "=== Comments, heredocs, multi-line quotes: fall back to the fail-closed split ==="
+check BLOCK "true # '
+ls ; git push origin feat
+true # '"
+check BLOCK "cat <<x
+ls '
+x
+ls ; git push origin feat
+ls '"
+check ALLOW 'ls # trailing note'
+# A newline inside quotes stays in its segment; on the fallback path (forced here by a
+# comment) the whole command is also raw-scanned, so a split quote cannot hide a write.
+check BLOCK "gh pr view 5 --json 'x
+echo' -q . && gh pr comment 5 --body hi # note"
+check BLOCK "ls 'x
+echo' && git push origin feat"
+check ALLOW "git log --format='%h
+%s' -3"
+# \$\$' is the PID then a plain quote: never parsed as an ANSI-C string.
+check BLOCK "echo \$\$'\\' ; git push origin feat ; echo '\\'"
+check BLOCK "echo \$\$\$\$'\\' ; git push origin feat ; echo '\\'"
+check ALLOW 'echo $$'
+
 echo "=== W5: mid-token backslashes collapse before scanning ==="
 # bash collapses `\m` -> `m` at exec time, so `gh pr \merge` RUNS as `gh pr merge`.
 # On this default-DENY hook the allow-list already blocked it, so the exit code
@@ -310,6 +349,51 @@ check ALLOW 'find . -name "*.md" -exec grep -l x {} \;'
 check ALLOW 'printf "a\nb"'
 check ALLOW 'echo "path\to\file"'
 check ALLOW 'grep -rn "\bmain\b" src/'
+
+# A nested "…" holding a ' inside "${x:-…}" is a quote level the splitter does not model: it
+# joined the next line into the echo segment, which then got anchored checks only.
+D1Q="echo \"\${x:-\"a'b\"}\""
+check BLOCK "$D1Q
+git push origin feat
+$D1Q"
+check BLOCK "$D1Q
+git commit -m x
+$D1Q"
+check BLOCK "$D1Q
+gh pr merge 5
+$D1Q"
+check BLOCK "echo \"\$[1]\${x:-\"a'b\"}\"
+git push origin feat
+$D1Q"
+check ALLOW 'echo "${x:-y}"
+ls -la'
+check ALLOW 'echo "${HOME}/x" && git status'
+# After that line an escaped quote let the splitter re-sync LATER, so the payload landed in
+# a segment with no ${ in it. ${, $(, $[ or a backtick inside double quotes is now unsplittable.
+d2() { printf '%s\n%s\n%s\n%s\n%s' "$1" "echo x'" "ls '" "$2" "echo \\'"; }
+D2B="echo \"\${x:-\"a'b\"}\""; D2S="echo \"\$(echo \"a'b\")\""; D2T="echo \"\`echo \"a'b\"\`\""
+check BLOCK "$(d2 "$D2B" "git push origin feat")"
+check BLOCK "$(d2 "$D2S" "git push origin feat")"
+check BLOCK "$(d2 "$D2T" "git push origin feat")"
+check BLOCK "$(d2 "$D2B" "gh pr comment 5 --body hi")"
+check ALLOW 'echo "today is $(date)"'
+check ALLOW 'echo "$HOME/x"'
+# An unquoted backtick (all shells) or zsh math `$((…##'))` hides a quote from the shell but
+# not from the splitter. Those are unsplittable now, and whenever an open quote joins lines
+# the whole command is raw-scanned too (the joined-text floor).
+D10B="echo \`echo \\\\'\`"; D11M="echo \$((1+##'))"
+check BLOCK "$(d2 "$D10B" "git push origin feat")"
+check BLOCK "$(d2 "$D10B" "gh pr comment 5 --body hi")"
+check BLOCK "$(d2 "$D11M" "git push origin feat")"
+check BLOCK "grep -n 'a
+x' README.md ; echo 'b
+git push origin feat
+c'"
+check ALLOW 'echo $((1+2))'
+check ALLOW 'ls -la
+git status'
+check ALLOW "grep -n 'a
+b' README.md"
 
 echo ""
 echo "---"

@@ -47,6 +47,12 @@ on drops/inbox edits, `<task-notification>` on crew completion.
 **Rule:** the Mate is purely event-driven; anything periodic is the Bosun's.
 **Lives in:** `modules/autonomous/mate-event-driven.md`.
 
+**One exception (2026-11):** a hook-based wake watcher does not count as pending work, so
+the daemon retires an idle Mate at ~60 min (measured on Claude Code CLI 2.1.325,
+2026-11-15; re-check on other versions). A ship that swaps the Monitor for such a
+watcher keeps exactly one Mate timer, a keepalive `ScheduleWakeup` re-armed at every turn
+end that beats the lock and does nothing else. The Monitor path needs none.
+
 ## `/loop`, not `/goal`, keeps the Bosun alive
 
 **Finding:** layering `/goal` over `/loop` breaks the heartbeat two ways: (1) setting a
@@ -315,3 +321,47 @@ nobody found them again; the research was effectively thrown away.
 
 **Lives in:** `modules/queue-split/` (doctrine, both tools, the archive template),
 `core/mate.md` § Creating Tickets (append), the crew/readonly/Bosun hooks (archive ownership).
+
+## A read-only lane must refuse executors, not just writers (2026-11)
+
+**Failure:** the read-only and Bosun hooks allow-listed `env` and `xargs` as "inspection" and
+"text processing", so `env bash -c …` and `… | xargs sh` ran anything, and every other line
+on the allow-list became advisory. The same class hid in substitution (`cat "$(cmd)"`), zsh
+glob qualifiers (`ls *(e:cmd:)`), file redirects, and the write or exec flags of allow-listed
+read tools (`sort -o`, `fd -x`, `rg --pre`, `git --output`, `curl -o`). Spelling-based denies
+then lost to flags the shell builds after the hook reads the text (`sort $'-o'`). A review
+of the first fix found four more ways past it, all about the hook and the shell parsing
+differently: a bare `&` was not a separator (`true & env bash -c …`, also in the crew and
+Mate hooks); a quote inside a `#` comment or a heredoc body desynced the quote tracking;
+globs and brace expansion built a second operand (`uniq f{,.out}`) or a flag from a file
+name (`sort *` beside `--output=x`); and curl's `-w` can write files (`%output{…}`).
+
+**Decisions:**
+- Executors leave the allow-list entirely; the read uses they served have narrower tools
+  (`printenv`, `grep -r`, `rg`).
+- One shared fence, verbatim in both hooks and tested for drift, denies substitution, zsh
+  executors, comments, heredocs and redirects on the whole command, and the write/exec
+  flags per segment. Where the hook's parser and the shell could disagree, refuse the
+  syntax rather than model it. A third review found the same classes again through
+  escapes (`\>&` read as a redirect, `\<<<` hiding a heredoc), empty quoted words (`''`
+  vanished when quotes were stripped, so `-H ''` swallowed the next option) and tar's
+  long-option abbreviations. The lesson held: any rule keyed on a neighbouring character
+  must ask whether that character was escaped or quoted, and option parsers must read
+  shell words, not stripped text. A fourth review added three more of the same kind: a
+  newline inside quotes split a segment, a fallback split started a fragment mid-quote,
+  and `\b` let `fetch-pack` pass as `fetch` and `file/../bin/x` pass as `file`. Command
+  words must END where the allow-list says, and a read-only lane refuses what it cannot
+  split rather than guessing.
+- A tool with a write or exec flag takes only **literal** arguments: no `$`, `{` or `}`
+  outside single quotes, and no unquoted glob or paren. curl and tar get positive option
+  lists. Blunt, but it closes the built-argument class by construction instead of by
+  enumerating spellings.
+- Every Bash hook's shared splitter keeps a quoted newline inside its segment and models
+  `$'…'`. On a comment, a heredoc or unbalanced quotes it gives up: the read-only hooks
+  refuse, and crew and Mate fall back to a quote-blind split plus a whole-command raw
+  scan. A drift test keeps that splitter identical across the four hooks.
+- The autonomous Mate's own deny list gets a local seam, `mate-deny-local.sh`, run in a
+  subshell so it can add denies and can never relax one, failing closed when broken.
+
+**Lives in:** the `SHIP-RO-FENCE` block in `core/hooks/validate-readonly-bash.sh` and
+`modules/autonomous/hooks/validate-bosun-bash.sh`; `validate-mate-bash.sh` (the seam).

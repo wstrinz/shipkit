@@ -84,10 +84,11 @@ echo "=== curl GET forms still ALLOW (no false positives) ==="
 check 0 ship-bosun 'curl -I https://example.com'
 check 0 ship-bosun 'curl -sL https://example.com'
 check 0 ship-bosun 'curl -fsSL https://example.com'
-check 0 ship-bosun 'curl -o out.json https://example.com'
 check 0 ship-bosun 'curl -H "Accept: application/json" https://api.example.com'
 check 0 ship-bosun 'curl -X GET https://api.example.com'
-check 0 ship-bosun 'curl -D headers.txt https://example.com'
+# -o / -D write files outside bosun_emit (SHIP-RO-FENCE narrowing; were ALLOW before it)
+check 2 ship-bosun 'curl -o out.json https://example.com'
+check 2 ship-bosun 'curl -D headers.txt https://example.com'
 
 echo "=== find delete/exec/write actions (BLOCK = exit 2) ==="
 check 2 ship-bosun 'find . -name "*.txt" -delete'
@@ -219,6 +220,98 @@ check 2 ship-bosun 'git push origin ma\in'
 # Backslashes that are genuinely data/escapes must not start blocking.
 check 0 ship-bosun 'printf "a\nb"'
 check 0 ship-bosun 'echo "path\to\file"'
+
+echo "=== W6 SHIP-RO-FENCE (shared with the readonly hook; full matrix in core/tests) ==="
+check 2 ship-bosun 'env bash -c id'
+check 2 ship-bosun 'env'
+check 2 ship-bosun 'echo x | xargs sh'
+check 2 ship-bosun 'printf -v PATH /tmp'
+check 2 ship-bosun 'cat "$(id)"'
+check 2 ship-bosun 'diff <(id) x'
+check 2 ship-bosun 'cat =(id)'
+check 2 ship-bosun 'ls *(e:id:)'
+check 2 ship-bosun 'cat x > /dev/nullx'
+check 2 ship-bosun 'cat x >&2f'
+check 2 ship-bosun 'sort -o out in'
+check 2 ship-bosun "sort \$'-o' out in"
+check 2 ship-bosun 'fd -x touch p'
+check 2 ship-bosun 'git diff --output=out'
+check 2 ship-bosun 'python3 modules/autonomous/scripts/bosun_emit.py drop "t" "body `id`"'
+check 0 ship-bosun "python3 modules/autonomous/scripts/bosun_emit.py drop 't' 'see \`git log\` output'"
+check 0 ship-bosun 'cat x 2>/dev/null|head'
+check 0 ship-bosun 'printenv HOME'
+check 0 ship-bosun 'sort -n in'
+
+echo "=== & separator, comments, heredocs, globs, curl option list ==="
+check 2 ship-bosun "true & env bash -c 'touch m'"
+check 2 ship-bosun 'cat /dev/null & sort -o m /etc/hosts'
+check 2 ship-bosun "true # \\
+env bash -c 'touch m'"
+check 2 ship-bosun "cat <<pwd
+pwd '
+pwd"
+check 2 ship-bosun 'uniq notes.txt{,.out}'
+check 2 ship-bosun 'xxd *.md'
+check 2 ship-bosun 'sort *'
+check 2 ship-bosun "echo '%output{m}owned' | curl -s -w @- file:///dev/null"
+check 2 ship-bosun 'tree -R -L 1 -H . .'
+check 0 ship-bosun 'gh pr list 2>&1 | head'
+check 0 ship-bosun 'curl -sSfL https://example.com'
+check 0 ship-bosun "rg -n 'end\$' state/"
+check 0 ship-bosun "python3 modules/autonomous/scripts/bosun_emit.py drop 't' 'issue #5 looks done'"
+
+echo "=== zsh parameter subscripts and printf math evaluation ==="
+check 2 ship-bosun "echo \$HOME['\$(touch /tmp/ro-probe)']"
+check 2 ship-bosun "printf '%d\\n' 'HOME[\$(touch /tmp/ro-probe)]'"
+check 2 ship-bosun "echo \$#HOME['\$(touch /tmp/ro-probe)']"
+check 0 ship-bosun 'echo $HOME'
+check 0 ship-bosun "printf '%d\\n' 5"
+check 2 ship-bosun "echo \$00['\$(touch /tmp/ro-probe)']"
+check 2 ship-bosun "echo \$éq['\$(touch /tmp/ro-probe)']"
+check 2 ship-bosun "printf '%d\\n' 'x=1'"
+check 0 ship-bosun 'echo $0'
+check 0 ship-bosun 'echo "$HOME"[x]'
+
+echo "=== Round 5: \$\$' runs, \${…} / \$~ / \$[…] / escaped backticks, cd before the helper ==="
+check 2 ship-bosun "echo \$\$'\\' ; touch /tmp/ro-probe ; echo '\\'"
+check 2 ship-bosun "cat \${~:-'*(e:touch /tmp/ro-probe:)'}"
+check 2 ship-bosun 'cat ${HOME:a[\`touch /tmp/ro-probe\`]}'
+check 2 ship-bosun 'echo $[a[\`touch /tmp/ro-probe\`]]'
+check 2 ship-bosun 'cd /tmp && python3 modules/autonomous/scripts/bosun_emit.py heartbeat x'
+check 0 ship-bosun 'echo $HOME'
+check 0 ship-bosun "rg 'a{2}' state/"
+
+echo "=== Round 4: bosun_emit lane is python3 + the exact helper path, nothing else ==="
+check 2 ship-bosun "python3 -c\"open('/tmp/ro-probe','w');'scripts/bosun_emit.py'\""
+check 2 ship-bosun 'python3 -m modules/autonomous/scripts/bosun_emit.py heartbeat x'
+check 2 ship-bosun 'python3 /tmp/x/scripts/bosun_emit.py heartbeat x'
+check 2 ship-bosun 'python3 modules/autonomous/scripts/bosun_emit.py.bak heartbeat x'
+check 0 ship-bosun "python3 modules/autonomous/scripts/bosun_emit.py heartbeat 'tick ok'"
+check 0 ship-bosun 'python modules/autonomous/scripts/bosun_emit.py cursor {}'
+check 2 ship-bosun "find . -name 'x
+echo' -o -exec touch /tmp/ro-probe \\;"
+check 2 ship-bosun 'git fetch-pack --exec=x .'
+check 2 ship-bosun 'file/../../../usr/bin/touch /tmp/ro-probe'
+check 2 ship-bosun 'gh api -X ${m:-DELETE} repos/O/R/git/refs/heads/B'
+check 0 ship-bosun 'gh api repos/O/R'
+check 0 ship-bosun 'git fetch origin'
+
+echo "=== Escaped operators, empty/quoted words, tar list, parens ==="
+check 2 ship-bosun 'echo \>& touch m'
+check 2 ship-bosun 'echo \<& touch m'
+check 2 ship-bosun "true \\<<<pwd
+ls '
+pwd
+ls ; touch m
+ls '"
+check 2 ship-bosun "curl -s -H '' -w '%output{m}x' file:///dev/null"
+check 2 ship-bosun "xxd -s '' README.md m"
+check 2 ship-bosun "uniq -f '' in out"
+check 2 ship-bosun "tar -t --us='touch m' -f a.tar"
+check 2 ship-bosun 'sort (-|ls)-output=m README.md'
+check 2 ship-bosun "ls & gh pr merge 5 '"
+check 0 ship-bosun "uniq -f '' in"
+check 0 ship-bosun "curl -s -H 'Accept: application/json' https://api.example.com"
 
 echo "=== Non-Bosun agents pass through (ALLOW) ==="
 check 0 ship-mate 'git commit -m x'

@@ -223,11 +223,22 @@ ship path into them.
   command line, not what a script does, so "crew can't commit or push" holds for direct
   commands only.
 - **Your deploy, prod-write and chat commands.** Beyond the generic infra verbs above, the
-  Mate's Bash hook blocks nothing until you add patterns to `mate_check_deployment()` in
-  `modules/autonomous/hooks/validate-mate-bash.sh` (the "PER-DEPLOYMENT OVERRIDE" section,
-  which ships empty with commented examples). That file is synced from upstream with no local
-  seam yet, so `pull-upstream.sh --apply` overwrites your patterns: keep a copy and re-apply
-  them. The `deploy` module's guard is wired to no agent.
+  Mate's Bash hook blocks nothing until you add patterns to
+  `modules/autonomous/hooks/mate-deny-local.sh` (copy
+  `modules/autonomous/templates/mate-deny-local.sh`, which ships with commented examples).
+  The hook runs that file in a subshell, so it can only add denies, and it fails closed if
+  the file is broken. `pull-upstream.sh` never touches it. The `deploy` module's guard is
+  wired to no agent.
+- **Read-only lanes don't write files or run other programs through direct commands, but
+  they can still change git refs.** The reviewer, lookout and Bosun hooks refuse `env`,
+  `xargs`, command and process substitution, zsh glob qualifiers, `#` comments, `<<`
+  heredocs, escaped operators, file redirects, and the write or exec flags of read tools
+  (`sort -o`, `fd -x`, `rg --pre`, `git --output`, …); curl and tar take only a read-only
+  option list. Tools with such a flag also take only literal arguments (no unquoted `$`,
+  `{`, `}`, glob or paren), so the shell
+  can't build the flag after the hook has checked it. Still allowed: the reviewer hook's
+  `git checkout`/`switch` (changes the working tree); `git branch <name>` and
+  `git tag <name>` in both hooks (create refs); and `git fetch` (updates remote-tracking refs).
 - **MCP writes, by name only.** `validate-mate-mcp.sh` treats an MCP call as a write when the
   tool name contains a write verb (`post`, `send`, `create`, `update`, `delete`, `comment`,
   `transition` and others). Anything that doesn't match counts as a read and passes. Writes
@@ -280,6 +291,10 @@ Keep your changes in the seams, so upstream syncs don't revert them:
 - Extra crew commands go in `core/hooks/crew-allow-local.sh`: copy
   `core/templates/crew-allow-local.sh` there. The crew hook sources it if present, and
   `pull-upstream.sh` never touches it.
+- Your deploy, prod-write, chat and tracker denies for the autonomous Mate go in
+  `modules/autonomous/hooks/mate-deny-local.sh` (template in
+  `modules/autonomous/templates/`). Extra read-only Bosun tools go in
+  `modules/autonomous/hooks/bosun-allow-local.sh`, the same way.
 - Your own knowledge docs go in `docs/knowledge/`.
 - A new capability, including a new agent type, is a new module
   ([modules/README.md](modules/README.md) → "Adding a module").

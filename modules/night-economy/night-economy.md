@@ -31,6 +31,13 @@ ignore it; installed-but-unconfigured has no effect.
   the night posture below. Economy at night holds **even during a capacity-abundance
   window**: quiet coverage doesn't need the big model, and the spend is better banked
   for the day.
+- **Optional: the rotate-down is automatic** (`night_rotate_down: auto` in
+  `mate.local.md`). When the day watch winds down for the night or a weekend, rotate to
+  `model_night` (and `effort_night`, if set) **without asking** the operator, on the
+  `ship-watch-rotate` default path, and name it in the handoff's model/posture line. Ask
+  first only if the operator is mid-thread with you at that moment or has said to hold the
+  day model tonight. A **daytime** rotation (context, a fresh seat) keeps the day model; it
+  is not a wind-down. With the key unset or `ask`, propose the rotate-down and wait.
 - **A date change is not a watch boundary.** The night watch is ONE continuous watch
   across midnight — no fresh-day ceremony mid-watch; the standup regenerates at the
   morning's fresh boot, not at 00:00 (see the session-ceremony module's two-artifact
@@ -93,6 +100,8 @@ the rotation happens on the day boot, not because the night got boring.
 model_day:        <name>    # the fresh daily-rotation Mate
 model_night:      <name>    # the economy overnight Mate
 model_night_min:  <name>    # optional: acceptable floor for pure-quiet coverage
+effort_night:     <level>   # optional: effort for the economy Mate (e.g. medium)
+night_rotate_down: ask      # ask (default) | auto: wind-down rotates down without asking
 # escalation license: standing (above); record any ship-specific terms here
 ```
 

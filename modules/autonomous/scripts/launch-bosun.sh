@@ -37,7 +37,8 @@ BOSUN_MCP="${BOSUN_MCP:-$HOME/.config/ship/bosun-mcp.json}"
 # `pace_secs` in the cursor JSON — and --ensure/--check use
 #   effective threshold = max(BOSUN_STALE_SECS, 2 × declared pace_secs).
 # The 2× margin absorbs a slow/hot tick. BOSUN_STALE_SECS stays the floor for a
-# fresh ship with no cursor yet (default 2700s vs the doctrine's 1800s max quiet pace).
+# fresh ship with no cursor yet (default 2700s). Quiet ticks may now pace up to 3600s
+# (bosun-loop.md → "Self-pacing by heat"); the declared pace, not this floor, covers them.
 STALE_SECS="${BOSUN_STALE_SECS:-2700}"
 declared_pace() {  # prints pace_secs from the cursor, or 0 (absent/unreadable/non-numeric)
   [ -f "$CURSOR" ] || { echo 0; return; }

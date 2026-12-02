@@ -56,8 +56,11 @@ Run from the ship root. The operative procedure is the **`bosun-tick` skill**; t
      (batch into a daily deep sweep, not per-tick wakes), anything already in the last drop.
 5. **Update the cursor:** `python3 modules/autonomous/scripts/bosun_emit.py cursor '<json of this sweep>'`.
 6. **Self-pace:** `ScheduleWakeup` with a delay chosen by HEAT — hot (red CI / fresh
-   maintainer comment) → short; quiet → long. Pass the same `/loop` input verbatim so
-   the loop re-enters.
+   maintainer comment) → 60–180s; moving → 900–1500s; quiet two ticks running → up to
+   3600s (cap 1500s on a CLI version not yet checked; see bosun-loop.md). Pass the same
+   `/loop` input verbatim so the loop re-enters. **Never end a tick without one pending**:
+   an idle session with nothing pending is retired at ~60 min (measured on CLI 2.1.325,
+   2026-11-15).
 
 ## Notes
 - A wake on a `<task-notification>` (a Monitor you armed on PR comments) is the primary
